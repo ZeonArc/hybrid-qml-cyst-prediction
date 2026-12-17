@@ -222,7 +222,7 @@ no random-weight fallback, and TypeScript/backend field parity.
 | Experiment C (low-data, 3 seeds) on the real data | Done (≈ 1.5 h; 100 % arm reused from Experiment A); results in §9d. |
 | Experiment B (2/4/6/8 qubits × 1 to 4 layers, seed 42) on the real data | Done (≈ 4 h incl. an interrupted, resumed run; 4 × 3 cell reused from Experiment A); results in §9e. One seed per cell. |
 | Random-split control (leaky image-level split, both heads, seed 42) | Done (≈ 35 min); results in §9f. One seed per head. |
-| Ovarian ultrasound models (MMOTU 8-class; Kaggle PCOS) | Done, one seed each; §9g. PCOS score is a shortcut, not a result. |
+| Ovarian ultrasound models (MMOTU 8-class; Kaggle PCOS) | Done, one seed each; §9g. The MMOTU model was retrained after its first test score had been seen. PCOS score is a shortcut, not a result. |
 | Linux, macOS, Python 3.10 to 3.13 | Not tested |
 | Latency (`evaluate.py`, batch 1, random input, GPU) | forward ≈ 16.4 ms, forward + Grad-CAM ≈ 19.3 ms (median of 10). The earlier CPU numbers varied 6× with machine load. Full API request on GPU with the real checkpoint (curl, 9 sequential warm requests incl. HTTP, decode, CLAHE, model, Grad-CAM, PNG encoding): 36 to 54 ms wall-clock, 6 of 9 under 50 ms. On CPU under load it was ≈ 45 to 170 ms. Small sample on one laptop; the spec's "sub-50 ms end-to-end" is borderline on this GPU and not established in general. |
 | API with the real checkpoint (`model-info`: not a smoke test) | Checked with 9 test-split images (3 per class): 4/9 correct (Normal 3/3, Cyst 1/3, Tumor 0/3), consistent with the confusion matrix; confident wrong answers (≈ 99 % "Normal" for tumors) show that softmax confidence is uncalibrated. The browser UI itself was exercised only with the smoke-test checkpoint. |
@@ -337,8 +337,9 @@ Circuit parameters range from 6 (2 qubits, 1 layer) to 96 (8 qubits, 4 layers) o
 
 What this does and does not show:
 - No trend with width or depth. Mean macro-F1 by qubits: 2 → 0.807, 4 → 0.793, 6 → 0.752, 8 → 0.823; by layers:
-  1 → 0.772, 2 → 0.803, 3 → 0.781, 4 → 0.818. None is monotonic, and the whole grid (0.70 to 0.90, mean 0.794 ± 0.056) sits
-  inside the spread that *one* configuration showed across three seeds in Experiment A (0.70 to 0.89 for 4 qubits / 3 layers).
+  1 → 0.772, 2 → 0.803, 3 → 0.781, 4 → 0.818. None is monotonic. The grid runs from 0.70 to 0.90 (mean 0.794 ± 0.056); 15 of the 16 cells
+  lie inside the spread that *one* configuration showed across three seeds in Experiment A (0.70 to 0.89 for 4 qubits /
+  3 layers), and the best cell (0.900) is only 0.006 above it.
   With one seed per cell, differences between cells cannot be separated from seed noise.
 - The best cell (2 qubits, 3 layers, 0.900) is not a recommendation. Picking a configuration by test score would
   contaminate the test set, and validation cannot stand in for it here: across the 16 cells, validation macro-F1 and test
@@ -405,11 +406,15 @@ are distinct by content; whether the released split keeps each patient on one si
 | Hybrid (4-qubit VQC) — served model | 0.542 | 0.433 | 0.816 | 37 |
 | Classical control (same bottleneck) | 0.537 | 0.431 | 0.798 | 33 |
 
-Chance level is 0.125. Per-class recall (hybrid): normal ovary 0.82, chocolate cyst 0.66, serous cystadenoma 0.65,
+Baselines: guessing a class at random would give accuracy 0.125 (one in eight), and always guessing the largest class
+(110 of 469 test images) would give accuracy 0.235. For macro ROC-AUC chance is 0.5. Per-class recall (hybrid): normal ovary 0.82, chocolate cyst 0.66, serous cystadenoma 0.65,
 theca cell tumour 0.48, teratoma 0.38, simple cyst 0.32, high-grade serous 0.13, mucinous cystadenoma 0.09; the rare
 classes are the weak ones. A first run with the kidney budget (20 epochs, patience 6) stopped while still under-fitting
-(train accuracy 0.45; test macro-F1 0.22), so the budget was raised for both heads. As for kidney CT, the quantum head
-made no measurable difference (one seed each). Squeezing 8 classes through 4 numbers is a likely limit for both heads.
+(train accuracy 0.45; test macro-F1 0.22), so the budget was raised for both heads and the retrained model replaced
+it. **Limitation:** that first run's test score had already been seen when the decision to retrain was made. Low training
+accuracy was a separate reason, but the test set was not used only once for this scan type, so 0.433 is not a clean
+one-look test result and may be somewhat optimistic. As for kidney CT, no difference between the heads was detected; with
+one seed per head, this does not show that they perform the same. Squeezing 8 classes through 4 numbers is a likely limit for both heads.
 
 PCOS ultrasound (Kaggle, 2 classes) — not a valid result. The download has 3,856 files but only 1,921 distinct
 images: its `test` folder is a byte-for-byte copy of `train`, and 10 files are empty. After the group-aware split
@@ -426,6 +431,8 @@ do not report it as performance.
   `Cache-Control: no-store`. Validation is by magic bytes, size limit and full decode, with a pixel-count limit.
 - CORS is restricted to configured origins. Error responses omit paths and stack traces. There is no authentication or
   rate limiting; do not expose the service publicly.
+- The ovarian tumour (MMOTU) model was retrained after the first run's test score had been seen (§9g), so its test
+  score is not a clean one-look result.
 - ImageNet pretraining is a domain mismatch for CT; the public dataset is single-source and has no patient ids; softmax
   confidence is uncalibrated; Grad-CAM shows model-associated regions, not verified lesion locations.
 - Before any real-world use: external validation, representative multi-site data, bias/subgroup analysis, calibration,
