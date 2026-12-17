@@ -187,14 +187,68 @@ def preprocess_image(pil_img: Image.Image, apply_clahe: bool = True) -> Image.Im
 _normalise = transforms.Compose(
     [transforms.ToTensor(), transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD)]
 )
-# Augmentation is applied on the already-preprocessed PIL image and only for training.
-train_augmentation = transforms.Compose(
-    [
-        transforms.RandomHorizontalFlip(),
-        transforms.RandomRotation(10),
-        transforms.ColorJitter(brightness=0.1, contrast=0.1),
-    ]
-)
+class RandomGamma:
+    """Random gamma curve on an 8-bit image (models brightness/gain differences between scanners)."""
+
+    def __init__(self, low: float = 0.8, high: float = 1.25, p: float = 0.5):
+        self.low, self.high, self.p = low, high, p
+
+    def __call__(self, img: Image.Image) -> Image.Image:
+        if float(torch.rand(1)) >= self.p:
+            return img
+        gamma = self.low + float(torch.rand(1)) * (self.high - self.low)
+        lut = [min(255, int(round(255 * (i / 255) ** gamma))) for i in range(256)] * len(img.getbands())
+        return img.point(lut)
+
+
+class RandomSpeckle:
+    """Multiplicative noise, a rough stand-in for ultrasound speckle and CT quantum noise."""
+
+    def __init__(self, sigma: float = 0.08, p: float = 0.3):
+        self.sigma, self.p = sigma, p
+
+    def __call__(self, img: Image.Image) -> Image.Image:
+        if float(torch.rand(1)) >= self.p:
+            return img
+        arr = np.asarray(img, dtype=np.float32)
+        noise = 1.0 + self.sigma * torch.randn(arr.shape[:2]).numpy()[..., None]
+        return Image.fromarray(np.clip(arr * noise, 0, 255).astype(np.uint8))
+
+
+AUGMENT_PRESETS = ("basic", "strong")
+
+
+def build_train_augmentation(preset: str = "basic") -> transforms.Compose:
+    """Training-only augmentation, applied on the already-preprocessed (resized + CLAHE) PIL image.
+
+    * ``basic``: the original recipe (flip, ±10° rotation, mild brightness/contrast). Kept as the default so
+      earlier results stay reproducible.
+    * ``strong``: adds scale/position changes, gamma, blur and speckle-like noise. Aimed at the gap between
+      training accuracy (~99 %) and validation accuracy seen on unseen scans. Whether it helps must be
+      decided on cross-validation scores, never on the test set.
+    """
+    if preset == "basic":
+        return transforms.Compose([
+            transforms.RandomHorizontalFlip(),
+            transforms.RandomRotation(10),
+            transforms.ColorJitter(brightness=0.1, contrast=0.1),
+        ])
+    if preset == "strong":
+        return transforms.Compose([
+            transforms.RandomResizedCrop(IMAGE_SIZE, scale=(0.75, 1.0), ratio=(0.9, 1.1)),
+            transforms.RandomHorizontalFlip(),
+            transforms.RandomAffine(degrees=15, translate=(0.06, 0.06), scale=(0.95, 1.05)),
+            transforms.ColorJitter(brightness=0.2, contrast=0.2),
+            RandomGamma(0.8, 1.25, p=0.5),
+            transforms.RandomApply([transforms.GaussianBlur(kernel_size=5, sigma=(0.1, 1.2))], p=0.2),
+            RandomSpeckle(sigma=0.08, p=0.3),
+        ])
+    raise ValueError(f"augment preset must be one of {AUGMENT_PRESETS}, got {preset!r}")
+
+
+# Kept for backwards compatibility (the original recipe).
+train_augmentation = build_train_augmentation("basic")
+_AUGMENTATIONS: dict[str, transforms.Compose] = {"basic": train_augmentation}
 
 
 def pil_to_tensor(preprocessed: Image.Image) -> torch.Tensor:
@@ -202,10 +256,17 @@ def pil_to_tensor(preprocessed: Image.Image) -> torch.Tensor:
     return _normalise(preprocessed)
 
 
-def preprocess_for_model(pil_img: Image.Image, train: bool = False) -> tuple[Image.Image, torch.Tensor]:
-    """Full pipeline. Returns (preprocessed PIL image, normalised tensor (3,224,224))."""
+def preprocess_for_model(
+    pil_img: Image.Image, train: bool = False, augment: str = "basic"
+) -> tuple[Image.Image, torch.Tensor]:
+    """Full pipeline. Returns (preprocessed PIL image, normalised tensor (3,224,224)).
+    ``augment`` selects the training augmentation preset and is ignored when ``train`` is False."""
     pre = preprocess_image(pil_img)
-    return pre, pil_to_tensor(train_augmentation(pre) if train else pre)
+    if not train:
+        return pre, pil_to_tensor(pre)
+    if augment not in _AUGMENTATIONS:
+        _AUGMENTATIONS[augment] = build_train_augmentation(augment)
+    return pre, pil_to_tensor(_AUGMENTATIONS[augment](pre))
 
 
 # --------------------------------------------------------------------------- #

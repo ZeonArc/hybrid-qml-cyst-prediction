@@ -67,6 +67,13 @@ def class_weights(samples: Sequence[Sample], num_classes: int = len(CLASS_NAMES)
     return torch.tensor(weights, dtype=torch.float32)
 
 
+def balanced_sample_weights(samples: Sequence[Sample], num_classes: int = len(CLASS_NAMES)) -> torch.Tensor:
+    """Per-sample weights for ``WeightedRandomSampler`` so every class is drawn equally often on average."""
+    labels = np.array([label for _, label in samples])
+    counts = np.bincount(labels, minlength=num_classes).astype(np.float64)
+    return torch.tensor(1.0 / np.maximum(counts[labels], 1), dtype=torch.double)
+
+
 def stratified_subset(samples: Sequence[Sample], fraction: float, seed: int) -> list[Sample]:
     """Class-balanced subset. For a fixed seed the subsets are *nested*
     (10 % ⊂ 25 % ⊂ 50 % ⊂ 100 %) so curves differ only by data quantity."""
@@ -89,9 +96,10 @@ class CystDataset(Dataset):
     """Yields (normalised 3x224x224 tensor, label). CLAHE is applied for every split;
     augmentation only when ``train=True``."""
 
-    def __init__(self, samples: Sequence[Sample], train: bool = False):
+    def __init__(self, samples: Sequence[Sample], train: bool = False, augment: str = "basic"):
         self.samples = list(samples)
         self.train = train
+        self.augment = augment
 
     def __len__(self) -> int:
         return len(self.samples)
@@ -99,7 +107,8 @@ class CystDataset(Dataset):
     def __getitem__(self, index: int) -> tuple[torch.Tensor, int]:
         path, label = self.samples[index]
         try:
-            _, tensor = preprocess_for_model(decode_image(path.read_bytes()), train=self.train)
+            _, tensor = preprocess_for_model(decode_image(path.read_bytes()), train=self.train,
+                                             augment=self.augment)
         except InvalidImageError as exc:
             raise RuntimeError(f"Unreadable image {path.name}: {exc}") from exc
         return tensor, label

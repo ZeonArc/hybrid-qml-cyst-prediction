@@ -2,9 +2,12 @@
 
     python -m backend.train_hybrid --epochs 15 --batch-size 16 --lr 1e-3
     python -m backend.train_hybrid --head classical --checkpoint-path backend/weights/classical.pth
+    python -m backend.train_hybrid --recipe v2 ...        # stronger augmentation, cosine LR, label smoothing,
+                                                          # balanced sampler, gradient clipping (see RECIPES)
 
 Checkpoint selection and early stopping use the *validation* split only; the *test* split
-is evaluated once, after training, with the best weights.
+is evaluated once, after training, with the best weights. For model and recipe choices use
+``backend.cross_validate`` (k-fold on train+val), not a single validation split.
 """
 from __future__ import annotations
 
@@ -24,20 +27,22 @@ import numpy as np
 import torch
 import torch.nn as nn
 from sklearn.metrics import f1_score
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 
 from . import config
 from .config import ModelConfig
 from .dataset import (
     CystDataset,
     Sample,
+    balanced_sample_weights,
     class_counts,
     class_weights,
     stratified_subset,
     validate_dataset,
 )
 from .evaluate import benchmark_latency, evaluate_samples, save_evaluation
-from .qml_architecture import HybridCystQNN, count_parameters, save_checkpoint
+from .gradcam_utils import AUGMENT_PRESETS
+from .qml_architecture import HEADS, HybridCystQNN, count_parameters, save_checkpoint
 from .scan_types import DEFAULT_SCAN_TYPE, SCAN_TYPES, get_scan_type
 
 logger = logging.getLogger("train")
@@ -45,6 +50,17 @@ logger = logging.getLogger("train")
 
 class DataLeakageError(RuntimeError):
     """Duplicate images were found across dataset splits."""
+
+
+# Named recipes. "v1" is the original training recipe (all new options off), so earlier results stay reproducible.
+# "v2" targets the over-fitting seen in the README (train accuracy ~99 %, unseen scans much lower) and the rare
+# classes of the 8-class ovarian set. Neither is assumed to be better: compare them with backend.cross_validate.
+RECIPES: dict[str, dict] = {
+    "v1": dict(augment="basic", sampler="shuffle", scheduler="none", warmup_epochs=0, label_smoothing=0.0,
+               grad_clip=0.0),
+    "v2": dict(augment="strong", sampler="balanced", scheduler="cosine", warmup_epochs=1, label_smoothing=0.1,
+               grad_clip=1.0, balanced_loss=False),
+}
 
 
 @dataclass
@@ -62,6 +78,13 @@ class TrainConfig:
     train_fraction: float = 1.0       # Experiment C
     num_workers: int = 0
     balanced_loss: bool = False
+    augment: str = "basic"            # basic | strong (training augmentation preset)
+    sampler: str = "shuffle"          # shuffle | balanced (WeightedRandomSampler, every class drawn equally often)
+    scheduler: str = "none"           # none | cosine (per-epoch cosine decay after linear warm-up)
+    warmup_epochs: int = 0
+    label_smoothing: float = 0.0
+    grad_clip: float = 0.0            # max gradient norm; 0 = off
+    select_on_val: bool = True        # False: no validation split, train exactly `epochs` and keep the last epoch
     device: str = "auto"
     out_dir: Path | None = None
     checkpoint_path: Path = config.DEFAULT_CHECKPOINT
@@ -100,7 +123,38 @@ def _is_better(monitor: str, value: float, best: float) -> bool:
     return value < best if monitor == "loss" else value > best
 
 
-def run_epoch(model, loader, criterion, device, optimizer=None, num_classes: int = config.NUM_CLASSES):
+def make_scheduler(optimizer, kind: str, epochs: int, warmup_epochs: int = 0):
+    """Per-epoch LR schedule: linear warm-up for ``warmup_epochs``, then cosine decay to 1 % of the base LR."""
+    if kind == "none":
+        return None
+    if kind != "cosine":
+        raise ValueError(f"scheduler must be 'none' or 'cosine', got {kind!r}")
+    warmup = max(0, min(warmup_epochs, epochs - 1))
+
+    def factor(epoch: int) -> float:  # epoch = number of completed epochs (0 before the first one)
+        if epoch < warmup:
+            return (epoch + 1) / (warmup + 1)
+        span = max(1, epochs - warmup)
+        progress = min(1.0, (epoch - warmup) / span)
+        return 0.01 + 0.99 * 0.5 * (1 + np.cos(np.pi * progress))
+
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, factor)
+
+
+def check_options(cfg: "TrainConfig") -> None:
+    if cfg.augment not in AUGMENT_PRESETS:
+        raise ValueError(f"augment must be one of {AUGMENT_PRESETS}")
+    if cfg.sampler not in ("shuffle", "balanced"):
+        raise ValueError("sampler must be 'shuffle' or 'balanced'")
+    if cfg.sampler == "balanced" and cfg.balanced_loss:
+        logger.warning("Balanced sampler AND balanced loss both correct for class imbalance; the rare classes "
+                       "are then over-weighted twice. Use one of them.")
+    if not 0 <= cfg.label_smoothing < 1:
+        raise ValueError("label_smoothing must be in [0, 1)")
+
+
+def run_epoch(model, loader, criterion, device, optimizer=None, num_classes: int = config.NUM_CLASSES,
+              grad_clip: float = 0.0):
     """One pass over ``loader``. Trains if ``optimizer`` is given, otherwise evaluates."""
     training = optimizer is not None
     model.train(training)
@@ -115,6 +169,8 @@ def run_epoch(model, loader, criterion, device, optimizer=None, num_classes: int
             loss = criterion(logits, labels)
             if training:
                 loss.backward()
+                if grad_clip > 0:
+                    nn.utils.clip_grad_norm_([p for p in model.parameters() if p.requires_grad], grad_clip)
                 optimizer.step()
             total_loss += loss.item() * labels.size(0)
             n += labels.size(0)
@@ -164,6 +220,7 @@ def run_training(cfg: TrainConfig, clean_splits: dict[str, list[Sample]] | None 
 
     ``clean_splits`` lets callers (ablations) reuse an already validated dataset.
     """
+    check_options(cfg)
     set_seed(cfg.seed, cfg.deterministic)
     scan = get_scan_type(cfg.scan_type)
     class_names = scan.class_names
@@ -184,8 +241,8 @@ def run_training(cfg: TrainConfig, clean_splits: dict[str, list[Sample]] | None 
                 "Duplicate / near-duplicate images found across splits (see dataset_report.json). "
                 "Re-split with backend/prepare_dataset.py or pass --allow-leakage to override."
             )
-    train_all, val_samples, test_samples = clean_splits["train"], clean_splits["val"], clean_splits.get("test", [])
-    if not train_all or not val_samples:
+    train_all, val_samples, test_samples = clean_splits["train"], clean_splits.get("val", []), clean_splits.get("test", [])
+    if not train_all or (cfg.select_on_val and not val_samples):
         raise RuntimeError("Training and validation splits must both contain images.")
 
     train_samples = stratified_subset(train_all, cfg.train_fraction, cfg.seed) if cfg.train_fraction < 1 else train_all
@@ -195,15 +252,20 @@ def run_training(cfg: TrainConfig, clean_splits: dict[str, list[Sample]] | None 
                 len(train_samples), class_counts(train_samples, class_names), len(val_samples), len(test_samples), device, cfg.model.head)
 
     gen = torch.Generator().manual_seed(cfg.seed)
+    sampler = None
+    if cfg.sampler == "balanced":
+        sampler = WeightedRandomSampler(balanced_sample_weights(train_samples, cfg.model.num_classes),
+                                        num_samples=len(train_samples), replacement=True, generator=gen)
     train_loader = DataLoader(
-        CystDataset(train_samples, train=True), batch_size=cfg.batch_size, shuffle=True,
+        CystDataset(train_samples, train=True, augment=cfg.augment), batch_size=cfg.batch_size,
+        shuffle=sampler is None, sampler=sampler,
         drop_last=len(train_samples) > cfg.batch_size, num_workers=cfg.num_workers,
         generator=gen, worker_init_fn=_seed_worker, pin_memory=device.type == "cuda",
         persistent_workers=cfg.num_workers > 0,
     )
     val_loader = DataLoader(CystDataset(val_samples), batch_size=cfg.batch_size, shuffle=False,
                             num_workers=cfg.num_workers, pin_memory=device.type == "cuda",
-                            persistent_workers=cfg.num_workers > 0)
+                            persistent_workers=cfg.num_workers > 0) if val_samples else None
 
     model = HybridCystQNN(cfg.model).to(device)
     params = count_parameters(model)
@@ -215,8 +277,11 @@ def run_training(cfg: TrainConfig, clean_splits: dict[str, list[Sample]] | None 
     if backbone_params:
         groups.append({"params": backbone_params, "lr": cfg.lr * cfg.backbone_lr_mult})
     optimizer = torch.optim.AdamW(groups, weight_decay=cfg.weight_decay)
+    scheduler = make_scheduler(optimizer, cfg.scheduler, cfg.epochs, cfg.warmup_epochs)
     weight = class_weights(train_samples, cfg.model.num_classes).to(device) if cfg.balanced_loss else None
-    criterion = nn.CrossEntropyLoss(weight=weight)
+    criterion = nn.CrossEntropyLoss(weight=weight, label_smoothing=cfg.label_smoothing)
+    # Validation loss is always measured without smoothing or class weights so runs stay comparable.
+    val_criterion = nn.CrossEntropyLoss()
 
     best_value = float("inf") if cfg.monitor == "loss" else -float("inf")
     best_state, best_epoch, best_val, stale = None, 0, {}, 0
@@ -225,16 +290,30 @@ def run_training(cfg: TrainConfig, clean_splits: dict[str, list[Sample]] | None 
     try:
         for epoch in range(1, cfg.epochs + 1):
             t0 = time.perf_counter()
-            tr = run_epoch(model, train_loader, criterion, device, optimizer, cfg.model.num_classes)
-            va = run_epoch(model, val_loader, criterion, device, num_classes=cfg.model.num_classes)
+            lr_now = optimizer.param_groups[0]["lr"]
+            tr = run_epoch(model, train_loader, criterion, device, optimizer, cfg.model.num_classes, cfg.grad_clip)
+            if scheduler is not None:
+                scheduler.step()
+            nan = float("nan")
+            va = (run_epoch(model, val_loader, val_criterion, device, num_classes=cfg.model.num_classes)
+                  if val_loader is not None else {"loss": nan, "accuracy": nan, "f1_macro": nan})
             history.append({
-                "epoch": epoch, "train_loss": tr["loss"], "train_accuracy": tr["accuracy"],
+                "epoch": epoch, "lr": lr_now, "train_loss": tr["loss"], "train_accuracy": tr["accuracy"],
                 "val_loss": va["loss"], "val_accuracy": va["accuracy"], "val_f1_macro": va["f1_macro"],
                 "seconds": time.perf_counter() - t0,
             })
-            logger.info("Epoch %2d/%d | train loss %.4f acc %.3f | val loss %.4f acc %.3f f1 %.3f | %.1fs",
-                        epoch, cfg.epochs, tr["loss"], tr["accuracy"], va["loss"], va["accuracy"], va["f1_macro"],
-                        history[-1]["seconds"])
+            logger.info("Epoch %2d/%d | lr %.2e | train loss %.4f acc %.3f | val loss %.4f acc %.3f f1 %.3f | %.1fs",
+                        epoch, cfg.epochs, lr_now, tr["loss"], tr["accuracy"], va["loss"], va["accuracy"],
+                        va["f1_macro"], history[-1]["seconds"])
+            if not cfg.select_on_val:
+                # Refit mode: no validation data; the epoch count was fixed in advance (e.g. from cross-validation).
+                best_epoch, best_val = epoch, {}
+                best_state = copy.deepcopy(model.state_dict())
+                if epoch == cfg.epochs:
+                    save_checkpoint(cfg.checkpoint_path, model, metrics={"best_epoch": epoch, "refit": True},
+                                    train_config=cfg.to_dict(), class_names=class_names, provenance=cfg.provenance,
+                                    is_smoke_test=cfg.smoke_test)
+                continue
             if _is_better(cfg.monitor, va[cfg.monitor], best_value):
                 best_value, best_epoch, best_val, stale = va[cfg.monitor], epoch, va, 0
                 best_state = copy.deepcopy(model.state_dict())
@@ -297,6 +376,14 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--train-fraction", type=float, default=d.train_fraction)
     ap.add_argument("--num-workers", type=int, default=d.num_workers)
     ap.add_argument("--balanced-loss", action="store_true", help="inverse-frequency class weights")
+    ap.add_argument("--recipe", choices=sorted(RECIPES), default=None,
+                    help="preset for the options below (v1 = original recipe); explicit flags override it")
+    ap.add_argument("--augment", choices=AUGMENT_PRESETS, default=None, help="training augmentation (default basic)")
+    ap.add_argument("--sampler", choices=["shuffle", "balanced"], default=None, help="default shuffle")
+    ap.add_argument("--scheduler", choices=["none", "cosine"], default=None, help="default none")
+    ap.add_argument("--warmup-epochs", type=int, default=None, help="default 0")
+    ap.add_argument("--label-smoothing", type=float, default=None, help="default 0")
+    ap.add_argument("--grad-clip", type=float, default=None, help="max gradient norm, default 0 (off)")
     ap.add_argument("--device", default=d.device, help="auto | cpu | cuda")
     ap.add_argument("--out-dir", type=Path, default=None)
     ap.add_argument("--checkpoint-path", type=Path, default=None, help="default: the scan type's checkpoint")
@@ -307,7 +394,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--smoke-test", action="store_true", help="mark checkpoint as a pipeline smoke test (not a result)")
     ap.add_argument("--provenance", default=d.provenance)
     m = ModelConfig()
-    ap.add_argument("--head", choices=["quantum", "classical"], default=m.head)
+    ap.add_argument("--head", choices=list(HEADS), default=m.head,
+                    help="classical_wide is a reference without the 4-number bottleneck, not the hybrid model")
     ap.add_argument("--n-qubits", type=int, default=m.n_qubits)
     ap.add_argument("--n-layers", type=int, default=m.n_layers)
     ap.add_argument("--bottleneck-hidden", type=int, default=m.bottleneck_hidden, help="0 = single linear layer")
@@ -333,7 +421,24 @@ def config_from_args(args: argparse.Namespace) -> TrainConfig:
     keys = ["data_dir", "scan_type", "epochs", "batch_size", "lr", "backbone_lr_mult", "weight_decay", "seed", "patience", "monitor",
             "train_fraction", "num_workers", "balanced_loss", "device", "out_dir", "checkpoint_path",
             "skip_leakage_check", "allow_leakage", "eval_test", "deterministic", "smoke_test", "provenance"]
-    return TrainConfig(model=model_cfg, **{k: getattr(args, k) for k in keys})
+    values = {k: getattr(args, k) for k in keys}
+    values.update(recipe_options(args))
+    return TrainConfig(model=model_cfg, **values)
+
+
+RECIPE_KEYS = ("augment", "sampler", "scheduler", "warmup_epochs", "label_smoothing", "grad_clip")
+
+
+def recipe_options(args: argparse.Namespace) -> dict:
+    """Options from ``--recipe`` (if any), with explicitly given flags taking precedence."""
+    out = dict(RECIPES[args.recipe]) if getattr(args, "recipe", None) else {}
+    if out.pop("balanced_loss", True) is False and args.balanced_loss:
+        logger.warning("--balanced-loss given together with --recipe %s (which uses a balanced sampler)", args.recipe)
+    for key in RECIPE_KEYS:
+        value = getattr(args, key, None)
+        if value is not None:
+            out[key] = value
+    return out
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -28,7 +28,7 @@ import numpy as np
 from . import config
 from .config import ModelConfig
 from .dataset import validate_dataset
-from .train_hybrid import DataLeakageError, TrainConfig, run_training
+from .train_hybrid import RECIPES, DataLeakageError, TrainConfig, run_training
 from .scan_types import DEFAULT_SCAN_TYPE, SCAN_TYPES, get_scan_type
 
 logger = logging.getLogger("ablations")
@@ -250,6 +250,7 @@ def run_experiment(exp: str, args: argparse.Namespace) -> int:
                 device=args.device, balanced_loss=args.balanced_loss, out_dir=run_dir, checkpoint_path=run_dir / "model.pth",
                 skip_leakage_check=True, allow_leakage=True, smoke_test=args.smoke_test,
                 provenance=f"ablation experiment {exp.upper()} / {spec['name']}", deterministic=args.deterministic,
+                **{k: v for k, v in RECIPES[args.recipe].items() if k != "balanced_loss"},
                 model=ModelConfig(num_classes=scan.num_classes, head=spec["head"], n_qubits=spec["n_qubits"], n_layers=spec["n_layers"],
                                   pretrained=not args.no_pretrained, quantum_device=args.quantum_device,
                                   diff_method=args.diff_method, use_hadamard=not args.no_hadamard),
@@ -290,6 +291,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--fractions", type=float, nargs="+", default=[0.1, 0.25, 0.5, 1.0], help="experiment C")
     ap.add_argument("--num-workers", type=int, default=0)
     ap.add_argument("--balanced-loss", action="store_true", help="inverse-frequency class weights (same for every run)")
+    ap.add_argument("--recipe", choices=sorted(RECIPES), default="v1",
+                    help="training recipe for every run (v1 = the recipe behind the README results)")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--quantum-device", default=ModelConfig().quantum_device)
     ap.add_argument("--diff-method", default=ModelConfig().diff_method)

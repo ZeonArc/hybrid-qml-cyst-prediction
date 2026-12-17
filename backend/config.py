@@ -64,7 +64,8 @@ class ModelConfig:
     num_classes: int = NUM_CLASSES
     n_qubits: int = N_QUBITS
     n_layers: int = N_LAYERS
-    head: str = "quantum"            # "quantum" (VQC) or "classical" (Linear on the 4 features)
+    head: str = "quantum"            # "quantum" (VQC), "classical" (Linear on the 4 features) or
+                                     # "classical_wide" (reference only: Linear on the 512 ResNet features)
     bottleneck_hidden: int = 64      # 0 -> single Linear(512, n_qubits) as in spec section 4.1
     dropout: float = 0.2
     use_hadamard: bool = True        # spec section 3.2/4.2: H before RY embedding

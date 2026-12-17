@@ -41,6 +41,9 @@ from .config import CLASS_NAMES, IMAGE_SIZE, ModelConfig
 logger = logging.getLogger(__name__)
 
 BACKBONE_FEATURES = 512
+# "quantum": the hybrid model. "classical": the same 512->...->n bottleneck with a linear head (Experiment A control).
+# "classical_wide": reference only, Linear(512 -> classes) without the bottleneck (shows what the bottleneck costs).
+HEADS = ("quantum", "classical", "classical_wide")
 CHECKPOINT_FORMAT_VERSION = 1
 
 
@@ -109,14 +112,15 @@ class HybridCystQNN(nn.Module):
 
     ``forward`` returns ``(logits, features, angles)`` where ``features`` are the Pauli-Z
     expectation values for ``head="quantum"`` (or ``angles / pi`` for ``head="classical"``,
-    the Experiment-A baseline sharing the identical bottleneck).
+    the Experiment-A baseline sharing the identical bottleneck). For the reference head
+    ``"classical_wide"`` they are the 512 backbone features and ``angles`` is empty.
     """
 
     def __init__(self, cfg: ModelConfig | None = None):
         super().__init__()
         self.cfg = cfg or ModelConfig()
-        if self.cfg.head not in {"quantum", "classical"}:
-            raise ValueError(f"head must be 'quantum' or 'classical', got {self.cfg.head!r}")
+        if self.cfg.head not in HEADS:
+            raise ValueError(f"head must be one of {HEADS}, got {self.cfg.head!r}")
 
         weights = tv_models.ResNet18_Weights.DEFAULT if self.cfg.pretrained else None
         self.backbone = tv_models.resnet18(weights=weights)
@@ -127,6 +131,13 @@ class HybridCystQNN(nn.Module):
         self.backbone.fc = nn.Identity()
 
         n = self.cfg.n_qubits
+        if self.cfg.head == "classical_wide":
+            # REFERENCE ONLY: no 4-number bottleneck, Linear(512 -> classes) on the ResNet features.
+            # It measures how much the narrow bottleneck itself costs; it is not the hybrid model.
+            self.bottleneck = nn.Dropout(self.cfg.dropout)
+            self.quantum_layer = None
+            self.classifier = nn.Linear(BACKBONE_FEATURES, self.cfg.num_classes)
+            return
         if self.cfg.bottleneck_hidden > 0:
             self.bottleneck = nn.Sequential(
                 nn.Linear(BACKBONE_FEATURES, self.cfg.bottleneck_hidden),
@@ -153,6 +164,8 @@ class HybridCystQNN(nn.Module):
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         feats = self.backbone(x)
+        if self.cfg.head == "classical_wide":
+            return self.classifier(self.bottleneck(feats)), feats, feats.new_zeros(feats.shape[0], 0)
         angles = self.bottleneck(feats) * math.pi  # [-pi, pi]
         if self.quantum_layer is not None:
             features = self.quantum_layer(angles)  # <Z_i> in [-1, 1]
