@@ -1,0 +1,45 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+
+# Data, weights and generated outputs - never commit medical images, datasets or large weights
+dataset/*
+!dataset/README.md
+backend/weights/*
+!backend/weights/.gitkeep
+outputs/*
+!outputs/.gitkeep
+*.pth
+*.pt
+*.dcm
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.local
+*.tsbuildinfo
+
+# Tooling / OS
+.blender-toolkit/
+.claude/
+.DS_Store
+Thumbs.db
+
+# Showcase copies of test slices and the leaky control split (both derived from the dataset)
+demo_slices/
+dataset_random/
+# Raw downloads and prepared datasets for the extra scan types
+raw/
+datasets/
+# Original Kaggle kidney CT download (1.6 GB, third-party data)
+archive/
+archive.zip
+# Paper and private documents stay local; only the technical documentation is published
+paper/
+docs/*
+!docs/Project_Documentation.docx

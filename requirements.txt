@@ -1,0 +1,20 @@
+# Hybrid classical-quantum cyst classifier - Python >= 3.10
+# Lower bounds follow the project specification; upper bounds guard against major-version breaks.
+# Verified together on Python 3.14 / Windows 11 - see "Tested versions" in README.md.
+torch>=2.1.0,<3
+torchvision>=0.16.0,<1
+pennylane>=0.35.0,<1
+pennylane-lightning>=0.35.0,<1      # C++ state-vector simulator (lightning.qubit)
+fastapi>=0.110.0,<1
+uvicorn[standard]>=0.28.0,<1
+python-multipart>=0.0.9             # multipart/form-data upload parsing
+opencv-python-headless>=4.9.0.80    # CLAHE, Grad-CAM overlay (no GUI dependencies)
+Pillow>=10.2.0
+numpy>=1.26.0
+scikit-learn>=1.4.0
+matplotlib>=3.8                     # training curves, confusion matrix, ROC plots
+pydicom>=2.4.0                      # optional DICOM upload support
+
+# development / tests
+pytest>=8.0
+httpx>=0.27                         # FastAPI TestClient

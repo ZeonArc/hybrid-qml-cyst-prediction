@@ -1,0 +1,159 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/archivo/wdth.css";
+@import "@fontsource-variable/public-sans";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * "Light box" theme: the page is the backlit panel a radiologist hangs film on (cool, light),
+ * the scan sits in a dark film well. Colour is reserved for meaning:
+ *   cyst  = fluid blue  (cysts are fluid-filled)
+ *   tumor = solid-tissue orange
+ *   normal = graphite
+ * Type roles: Archivo (variable width) for display & labels, Public Sans for reading, IBM Plex Mono for every number.
+ */
+@theme inline {
+    --font-sans: 'Public Sans Variable', ui-sans-serif, system-ui, sans-serif;
+    --font-heading: 'Archivo Variable', 'Public Sans Variable', sans-serif;
+    --font-display: 'Archivo Variable', 'Public Sans Variable', sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+
+    --color-lightbox: var(--lightbox);
+    --color-film: var(--film);
+    --color-film-ink: var(--film-ink);
+    --color-ink: var(--ink);
+    --color-graphite: var(--graphite);
+    --color-rule: var(--rule);
+    --color-normal: var(--normal);
+    --color-cyst: var(--cyst);
+    --color-tumor: var(--tumor);
+
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --color-chart-1: var(--chart-1);
+    --color-chart-2: var(--chart-2);
+    --color-chart-3: var(--chart-3);
+    --color-chart-4: var(--chart-4);
+    --color-chart-5: var(--chart-5);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+}
+
+:root {
+    color-scheme: light;
+    /* named palette */
+    --lightbox: #EDF1F4;   /* page: backlit panel */
+    --film: #0B0F12;       /* image well */
+    --film-ink: #C9D3DA;   /* overlay text on film */
+    --ink: #152028;        /* text */
+    --graphite: #55626C;   /* secondary text (5.5:1 on lightbox) */
+    --rule: #D2DAE0;       /* hairlines */
+    --normal: #66737D;
+    --cyst: #2160A8;
+    --tumor: #C2410C;
+
+    /* shadcn tokens mapped onto the palette */
+    --background: var(--lightbox);
+    --foreground: var(--ink);
+    --card: #F8FAFB;
+    --card-foreground: var(--ink);
+    --popover: #FFFFFF;
+    --popover-foreground: var(--ink);
+    --primary: var(--ink);
+    --primary-foreground: #F8FAFB;
+    --secondary: #E2E8EC;
+    --secondary-foreground: var(--ink);
+    --muted: #E2E8EC;
+    --muted-foreground: var(--graphite);
+    --accent: #E2E8EC;
+    --accent-foreground: var(--ink);
+    --destructive: #B42318;
+    --border: var(--rule);
+    --input: #BCC7CF;
+    --ring: var(--cyst);
+    --chart-1: var(--normal);
+    --chart-2: var(--cyst);
+    --chart-3: var(--tumor);
+    --chart-4: #8A6D1F;
+    --chart-5: #9AA6AF;
+    --radius: 0.375rem;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans antialiased;
+    font-feature-settings: "ss01", "cv11";
+  }
+  body {
+    @apply bg-background text-foreground min-h-screen;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--cyst) 22%, transparent);
+  }
+}
+
+@layer components {
+  /* Condensed film-jacket label: small caps-like, widely tracked */
+  .label {
+    font-family: var(--font-display);
+    font-stretch: 75%;
+    font-weight: 600;
+    font-size: 0.6875rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--graphite);
+  }
+  /* Expanded display for the verdict */
+  .display {
+    font-family: var(--font-display);
+    font-stretch: 118%;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    line-height: 0.95;
+  }
+  .num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  /* Panel: flat, hairline, no shadow soup */
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+  }
+}
+
+/* Grad-CAM legend: matches OpenCV COLORMAP_JET used by the backend */
+.jet-gradient {
+  background: linear-gradient(to right, #00007f, #0000ff, #00ffff, #ffff00, #ff0000, #7f0000);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
