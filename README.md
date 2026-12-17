@@ -10,7 +10,7 @@ service and a React dashboard.
 > "Verification status"). The three ablations (§9c to 9e) found no detectable benefit from the quantum head or from a larger circuit. Outputs must never
 > be used for diagnosis, treatment or triage.
 
-Specification: `Hybrid QML Cyst Disease Prediction - Project Documentation.pdf`. Full technical documentation:
+Specification: `Hybrid QML Cyst Disease Prediction - Project Documentation.pdf` (not included in this repository). Full technical documentation:
 [`docs/Project_Documentation.docx`](docs/Project_Documentation.docx).
 
 ## 1. Architecture
@@ -67,9 +67,10 @@ falls back to `default.qubit` automatically (set `--quantum-device default.qubit
 Optional configuration: copy `.env.example` to `.env`.
 
 Tested versions (one machine, Windows 11, Python 3.14.7; GPU: RTX 3050 6 GB): torch 2.14.1+cu130 and torchvision
-0.29.1+cu130 (the first 70 tests also passed on the CPU build torch 2.15.0 / torchvision 0.29.2), pennylane 0.45.1,
+0.29.1+cu130 (an earlier set of 70 tests also passed on the CPU build torch 2.15.0 / torchvision 0.29.2), pennylane 0.45.1,
 pennylane-lightning 0.45.0, fastapi 0.162.0, opencv 5.0.0, scikit-learn 1.9.1, numpy 2.5.4, Pillow 13.0.0, pydicom 3.0.2.
-Linux/macOS and Python 3.10 to 3.13 were not tested.
+On Linux, only the backend tests were run, once, in a CPU-only cloud container (90 passed, the 2 GPU tests skipped);
+training and the dashboard were not run there. macOS was not tested, and Python 3.10 to 3.13 were not tested on Windows.
 
 ## 4. Dataset
 
@@ -198,7 +199,7 @@ Response shape (schema in `backend/schemas.py`, TypeScript mirror in `frontend/s
 ## 8. Tests
 
 ```bash
-python -m pytest tests -q          # backend (72 tests with a CUDA GPU, 70 without)
+python -m pytest tests -q          # backend (92 tests with a CUDA GPU; without one, 90 run and the 2 GPU tests are skipped)
 cd frontend && npx tsc -b && npm run build
 ```
 Covers: shapes (batch 1 and N), ⟨Z⟩ and angle bounds, 36-parameter circuit, qubit/depth variants, gradient flow, loss
@@ -223,7 +224,8 @@ no random-weight fallback, and TypeScript/backend field parity.
 | Experiment B (2/4/6/8 qubits × 1 to 4 layers, seed 42) on the real data | Done (≈ 4 h incl. an interrupted, resumed run; 4 × 3 cell reused from Experiment A); results in §9e. One seed per cell. |
 | Random-split control (leaky image-level split, both heads, seed 42) | Done (≈ 35 min); results in §9f. One seed per head. |
 | Ovarian ultrasound models (MMOTU 8-class; Kaggle PCOS) | Done, one seed each; §9g. The MMOTU model was retrained after its first test score had been seen. PCOS score is a shortcut, not a result. |
-| Linux, macOS, Python 3.10 to 3.13 | Not tested |
+| Linux | Backend tests only, once, in a CPU-only cloud container: 90 passed, 2 GPU tests skipped |
+| macOS; Python 3.10 to 3.13 on Windows | Not tested |
 | Latency (`evaluate.py`, batch 1, random input, GPU) | forward ≈ 16.4 ms, forward + Grad-CAM ≈ 19.3 ms (median of 10). The earlier CPU numbers varied 6× with machine load. Full API request on GPU with the real checkpoint (curl, 9 sequential warm requests incl. HTTP, decode, CLAHE, model, Grad-CAM, PNG encoding): 36 to 54 ms wall-clock, 6 of 9 under 50 ms. On CPU under load it was ≈ 45 to 170 ms. Small sample on one laptop; the spec's "sub-50 ms end-to-end" is borderline on this GPU and not established in general. |
 | API with the real checkpoint (`model-info`: not a smoke test) | Checked with 9 test-split images (3 per class): 4/9 correct (Normal 3/3, Cyst 1/3, Tumor 0/3), consistent with the confusion matrix; confident wrong answers (≈ 99 % "Normal" for tumors) show that softmax confidence is uncalibrated. The browser UI itself was exercised only with the smoke-test checkpoint. |
 | Accessibility | Built with semantics/focus/contrast in mind; no formal audit |
